@@ -42,6 +42,7 @@ void light_start(void);
 void light_cue(const char *state);                 // listening, thinking, tool, speaking, error, camera, idle, nolink, off
 void light_cue_from_brain(const char *state);      // the events stream: remembered, painted unless sound plays
 void light_camera_done(void);                      // after a shot: the camera's warning is let go
+void light_camera_stream(bool on);                 // the camera is streaming in its side mode: the ring is DARK until it ends, over every cue; the person's "off" is not touched
 void light_settle(void);                           // after a question is sent: her cues that came meanwhile
 bool light_turn_on(void);                          // her turn is going on: the brain's last cue was thinking or tool
 void light_speech_done(void);                      // after /audio/speak: the brain's cue if its turn goes on, else idle

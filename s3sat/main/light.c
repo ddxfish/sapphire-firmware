@@ -45,6 +45,7 @@ static int64_t held_until_us;                      // 0 = not held; -1 = until c
 static bool dark;                                  // off: dark until cleared, through every state and every restart (settings.ring_off)
 static bool backing;                               // a backup is landing on the card
 static char cue[16] = "starting";
+static volatile bool streaming;                    // the camera streams in its side mode: the ring is dark over everything (light_camera_stream)
 static int error_left;
 static int frame;
 
@@ -146,6 +147,7 @@ static void draw_look(const look_t *l, double t)
 static const look_t *showing(void)
 {
     static look_t plain;
+    if (streaming) return NULL;                    // the stream's side mode: dark, whatever else is going on (Krem, 2026-11-26: the two notes at its start are the sign)
     if (!strcmp(cue, "starting")) { plain = (look_t){40, 40, 40, false, PAT_SOLID, 30, 0.05f, 0.05f, true}; return &plain; }
     if (!strcmp(cue, "listening")) return &looks[LOOK_LISTENING];
     if (!strcmp(cue, "thinking")) return &looks[LOOK_THINKING];
@@ -185,7 +187,7 @@ static void light_task(void *arg)
         if (error_left && --error_left == 0) strcpy(cue, "idle");
         xSemaphoreGive(lock);
         frame++;
-        vTaskDelay(pdMS_TO_TICKS(1000 / FPS));
+        vTaskDelay(pdMS_TO_TICKS(streaming ? 250 : 1000 / FPS));   // dark for a stream: nothing to animate
     }
 }
 
@@ -229,6 +231,10 @@ void light_speech_done(void)
     xSemaphoreGive(lock);
     if (mine) light_cue(next);
 }
+
+// The camera streams (camera_stream_start .. camera_stream_stop): dark in showing(), above every cue. Its own flag,
+// not the person's "off" (dark, kept in flash): what the ring was before the stream is what it is after.
+void light_camera_stream(bool on) { streaming = on; }
 
 // After the camera's shot: back to the brain's cue, or idle.
 void light_camera_done(void)

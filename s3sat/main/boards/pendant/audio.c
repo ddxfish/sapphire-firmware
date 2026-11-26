@@ -360,6 +360,7 @@ void audio_stop(void)
 }
 
 bool audio_ok(void) { return ok; }
+bool audio_suspended(void) { return suspended; }
 
 void audio_suspend(bool on)
 {

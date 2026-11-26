@@ -8,6 +8,7 @@
 #include <stdatomic.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -175,6 +176,8 @@ static esp_err_t on_sensors(httpd_req_t *req)
 
 // --- /health -----------------------------------------------------------------------
 
+static void server_stream_health(cJSON *cam);   // what a running camera stream has sent (below, with the stream)
+
 static esp_err_t on_health(httpd_req_t *req)
 {
     if (!let_in(req)) return kept_out(req);
@@ -287,6 +290,8 @@ static esp_err_t on_health(httpd_req_t *req)
         cJSON_AddItemToObject(cam, "sizes", camera_sizes());    // what ?size= takes; 800x600 if left out
         cJSON_AddBoolToObject(cam, "on", camera_busy());         // the sensor is running: a shot, or warm after one
         cJSON_AddBoolToObject(cam, "flash", camera_has_flash());  // a light beside the lens: GET /camera/snap?flash=1
+        cJSON_AddBoolToObject(cam, "stream", camera_can_stream());   // GET /camera/stream (dev)
+        if (camera_streaming()) server_stream_health(cam);
     }
     if (ota_can()) cJSON_AddItemToArray(has, cJSON_CreateString("firmware"));   // two slots: PUT /firmware (was inside the card's block until 0.3.2)
     cJSON *sensors = sensors_json();                             // the battery (0.7.5), only when its jumper lands it on the pin
@@ -1391,6 +1396,7 @@ static esp_err_t on_firmware(httpd_req_t *req)
 // own short task with an internal stack, like the OTA.
 
 static volatile bool snapping;
+static volatile bool stream_on;        // a stream has the camera (below)
 
 static void snap_task(void *arg)
 {
@@ -1434,11 +1440,107 @@ static esp_err_t on_snap(httpd_req_t *req)
     if (!let_in(req)) return kept_out(req);
     if (!camera_present()) return refuse(req, 404, "this board has no camera");
     if (snapping) return refuse(req, 409, "a picture is already being taken");
+    if (stream_on) return refuse(req, 409, "the camera is streaming");
     httpd_req_t *held;
     if (httpd_req_async_handler_begin(req, &held) != ESP_OK) return refuse(req, 500, "could not take the request");
     snapping = true;
     if (xTaskCreatePinnedToCore(snap_task, "snap", 8192, held, 4, NULL, 1) != pdPASS) {
         snapping = false;
+        refuse(held, 500, "no memory for the camera task");
+        httpd_req_async_handler_complete(held);
+    }
+    return ESP_OK;
+}
+
+// --- the eye, moving: GET /camera/stream?size=640x480&fps=15&q=12 (dev, 2026-11-26) -----------
+// multipart/x-mixed-replace; boundary=frame: one JPEG after another, each with its
+// Content-Length, for as long as the reader takes them. One reader at a time. The sensor is
+// up (and the board in the stream's side mode, camera.c) from the two notes until the reader leaves, stops taking
+// (STREAM_STALL_S) or DELETE /camera/stream ends it: then the sensor is powered down, as after
+// a shot. On a task of its own for as long as it lasts (an internal stack, as a shot's: the
+// camera is started from it), so the server answers meanwhile; the held connection is one of
+// the main door's five until the end.
+#define STREAM_STALL_S 4
+#define STREAM_FPS 15                  // unless asked; the sensor's own pace is the ceiling
+static volatile bool stream_end;       // DELETE /camera/stream
+static volatile uint32_t stream_frames, stream_bytes, stream_ms;
+
+static void server_stream_health(cJSON *cam)
+{
+    cJSON *j = cJSON_AddObjectToObject(cam, "streaming");
+    cJSON_AddNumberToObject(j, "frames", stream_frames);
+    cJSON_AddNumberToObject(j, "frame_bytes", stream_bytes);        // the last one
+    cJSON_AddNumberToObject(j, "seconds", (esp_timer_get_time() / 1000 - stream_ms) / 1000);
+    cJSON_AddBoolToObject(j, "ear", !audio_suspended());               // the stream's side mode puts these down (camera.c): false while it runs
+    cJSON_AddBoolToObject(j, "wake", wake_enabled() && !wake_paused() && !wake_quieted());
+}
+
+static void stream_one(httpd_req_t *req)
+{
+    char text[24], why[96] = {0}, head[96];
+    int w = 0, h = 0, fps = STREAM_FPS, q = 0;
+    if (query_value(req, "size", text, sizeof text)) sscanf(text, "%dx%d", &w, &h);
+    if (query_value(req, "fps", text, sizeof text)) fps = atoi(text);
+    if (query_value(req, "q", text, sizeof text)) q = atoi(text);
+    fps = fps < 1 ? 1 : fps > 30 ? 30 : fps;
+    if (!camera_stream_start(w, h, q, why, sizeof why)) { refuse(req, 503, why); return; }
+    int fd = httpd_req_to_sockfd(req);
+    struct timeval stall = {.tv_sec = STREAM_STALL_S};
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &stall, sizeof stall);   // a reader that stopped taking ends the stream, it does not hold the sensor up
+    httpd_resp_set_type(req, "multipart/x-mixed-replace; boundary=frame");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    int64_t due = esp_timer_get_time();
+    int none = 0;
+    bool sent = true;
+    stream_frames = 0; stream_ms = due / 1000;
+    while (!stream_end) {
+        size_t len = 0;
+        const uint8_t *jpeg = camera_stream_frame(&len);
+        if (!jpeg) { if (++none >= 2) break; continue; }        // the driver waits 4 s for a frame: twice nothing and the sensor has stopped
+        none = 0;
+        int n = snprintf(head, sizeof head, "\r\n--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n", (unsigned)len);
+        sent = httpd_resp_send_chunk(req, head, n) == ESP_OK && httpd_resp_send_chunk(req, (const char *)jpeg, len) == ESP_OK;
+        camera_stream_frame_done();
+        if (!sent) break;
+        stream_frames++; stream_bytes = len;
+        due += 1000000 / fps;
+        int64_t now = esp_timer_get_time();
+        if (due > now) vTaskDelay(pdMS_TO_TICKS((due - now) / 1000)); else due = now;
+    }
+    camera_stream_stop();
+    ESP_LOGI(TAG, "stream: %u frames in %u s%s", (unsigned)stream_frames, (unsigned)((esp_timer_get_time() / 1000 - stream_ms) / 1000),
+             sent ? "" : " (the reader left)");
+    if (sent) httpd_resp_send_chunk(req, NULL, 0);
+}
+
+static void stream_task(void *arg)
+{
+    httpd_req_t *req = arg;
+    int fd = httpd_req_to_sockfd(req);
+    stream_one(req);
+    httpd_req_async_handler_complete(req);
+    httpd_sess_trigger_close(server, fd);           // a stream's connection is never used again
+    stream_on = false;
+    vTaskDelete(NULL);
+}
+
+static esp_err_t on_stream(httpd_req_t *req)
+{
+    if (!let_in(req)) return kept_out(req);
+    if (req->method == HTTP_DELETE) {
+        cJSON *j = cJSON_CreateObject();
+        cJSON_AddBoolToObject(j, "was_streaming", stream_on);
+        stream_end = stream_on;
+        return say_json(req, 200, j);
+    }
+    if (!camera_present() || !camera_can_stream()) return refuse(req, 404, "this board's camera does not stream");
+    if (snapping) return refuse(req, 409, "a picture is being taken");
+    if (stream_on) return refuse(req, 409, "the camera is already streaming");
+    httpd_req_t *held;
+    if (httpd_req_async_handler_begin(req, &held) != ESP_OK) return refuse(req, 500, "could not take the request");
+    stream_on = true; stream_end = false;
+    if (xTaskCreatePinnedToCore(stream_task, "stream", 8192, held, 4, NULL, 1) != pdPASS) {
+        stream_on = false;
         refuse(held, 500, "no memory for the camera task");
         httpd_req_async_handler_complete(held);
     }
@@ -1827,6 +1929,8 @@ void server_start(void)
         {"/mute", HTTP_GET, on_mute, NULL},
         {"/mute", HTTP_POST, on_mute, NULL},
         {"/camera/snap", HTTP_GET, on_snap, NULL},
+        {"/camera/stream", HTTP_GET, on_stream, NULL},
+        {"/camera/stream", HTTP_DELETE, on_stream, NULL},
         // exact ones before the wildcard: the first match wins
         {"/storage", HTTP_GET, on_storage, NULL},
         {"/firmware", HTTP_PUT, on_firmware, NULL},

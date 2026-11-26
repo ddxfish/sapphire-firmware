@@ -270,7 +270,8 @@ void audio_selftest(audio_selftest_t *t)
 }
 
 // --- the shared API's rest (audio.h) ---------------------------------------------------------
-void audio_suspend(bool on) { paused = on; }                 // bench (`/mic?ear=off`): this board never sleeps
+void audio_suspend(bool on) { paused = on; }                 // bench (`/mic?ear=off`) and the camera stream's side mode: this board never sleeps
+bool audio_suspended(void) { return paused; }
 void audio_stats(float *rms, int *speech_ms)
 {
     *rms = out_rms;

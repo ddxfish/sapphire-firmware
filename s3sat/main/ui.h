@@ -78,6 +78,7 @@ void ui_av_show(void);                 // her voice starts: her tile opens
 void ui_av_end(void);                  // a stream ended: her face stays a moment, then goes             // a frame painted in the last 3 s: her face is moving on the glass
 bool ui_screen_power(bool on);
 bool ui_screen_on(void);
+void ui_quiet(bool on);                           // the camera streams (its side mode): the glass dark and the touch chip not read, until false puts the glass back as it was
 int ui_app(void);                                 // the app in view (APP_*: 0 backups, 1 settings, 2 voice, 3 face)
 bool ui_show_app(int app);                        // scroll to it
 void ui_sleep(bool on);                           // power.c: dark and LVGL's lock held (true); back, repainted (false). Same task both ways

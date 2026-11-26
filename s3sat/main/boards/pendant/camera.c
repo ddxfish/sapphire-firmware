@@ -248,3 +248,12 @@ void camera_snap_done(snap_t *s)
     s->jpeg = NULL;
     s->len = 0;
 }
+
+// --- a stream (camera.h): not on this board. The GC2145 gives raw frames and the S3 would have to
+// encode every one (camera_last_encode_ms a frame); only a sensor that makes its own JPEG streams.
+bool camera_can_stream(void) { return false; }
+bool camera_streaming(void) { return false; }
+bool camera_stream_start(int w, int h, int quality, char *why, size_t why_len) { strlcpy(why, "this board's camera does not stream", why_len); return false; }
+const uint8_t *camera_stream_frame(size_t *len) { return NULL; }
+void camera_stream_frame_done(void) {}
+void camera_stream_stop(void) {}

@@ -85,3 +85,22 @@ What held on the bench (2026-11-02): low cost, filter 4, delay 0, 24 kHz voice: 
 sentence, her own voice gone from the VAD. Filter 8 saturates core 0. High performance is a
 wash at +6% CPU. The card check must stay off the mic's core and paced: unpinned, it inherited
 priority 20 through the storage lock and starved the feed.
+
+## Development builds, and the camera stream (dev, 2026-11-26)
+
+`bash dev.sh ai-speaker-mic cam1` builds into `build/ai-speaker-mic-dev` with the version `1.0.0-cam1`
+and packs nothing into `../dist`: the release build and its folder are not touched. Send
+`build/ai-speaker-mic-dev/sapphire-ai-speaker-mic.bin` over the air (`PUT /firmware`, signed); the
+board keeps its old program if the new one never joins WiFi.
+
+`GET /camera/stream?size=640x480&fps=15&q=12` (signed, like every door) answers
+`multipart/x-mixed-replace; boundary=frame`: one JPEG after another, each part with its
+`Content-Length`, for as long as the reader takes them. The speaker board only (its sensor makes its
+own JPEG; the pendant answers 404). One reader. The sensor is powered from the two notes until the
+reader leaves, stops taking for 4 s, or `DELETE /camera/stream`. A stream is a side mode (the
+speaker riding a robot on its own battery): while it runs the wake word and the mic's front end are
+put down, the ring is dark, the glass is out and the touch chip is not read; her voice still plays.
+Each is a flag beside the person's switch, so the end puts back exactly what was there, off things
+included. A snap meanwhile is refused (409), and a stream asked for while a question is being heard
+or sent is refused (503) until that is over. `/health` says `camera.stream` (can) and, while one
+runs, `camera.streaming` {frames, frame_bytes, seconds, ear, wake}.

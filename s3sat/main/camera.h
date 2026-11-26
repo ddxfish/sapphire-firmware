@@ -36,3 +36,17 @@ const char *camera_format(void);
 bool camera_set_dma(const char *name);
 const char *camera_dma(void);
 void camera_set_xclk(int hz);          // the sensor clock in PSRAM mode (5 MHz proven whole at 800x600; 10 tore): the bench knob
+
+// --- a stream (dev, 2026-11-26): GET /camera/stream --------------------------------------------
+// The sensor stays up from camera_stream_start to camera_stream_stop and gives its JPEGs one after
+// another; only a board whose sensor makes its own JPEG can (the speaker; the pendant encodes on the
+// S3 and refuses). Two notes at the start are the sign. A stream is a side mode: while it runs the
+// wake word, the mic's front end, the ring, the glass and the touch chip are put down, and the stop
+// puts back what was there (boards/ai-speaker-mic/camera.c). One reader at a time, and a snap meanwhile is refused.
+// start, frame, frame_done and stop are all called from ONE task.
+bool camera_can_stream(void);          // /health camera.stream
+bool camera_streaming(void);
+bool camera_stream_start(int w, int h, int quality, char *why, size_t why_len);   // w x h as a snap; quality 0 = the board's own
+const uint8_t *camera_stream_frame(size_t *len);   // the newest frame, the caller's until camera_stream_frame_done; NULL: the sensor gave none
+void camera_stream_frame_done(void);
+void camera_stream_stop(void);         // the sensor down and powered off, the side mode left

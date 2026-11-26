@@ -112,6 +112,7 @@ static bool enabled = true;
 #define MODEL_MAGIC 0x6d6f6431
 static RTC_NOINIT_ATTR uint32_t model_magic, model_falls;   // starts in a row that loaded the stored model and then fell
 static volatile bool paused;            // a backup is landing: the board's own pause, never the person's switch
+static volatile bool quiet;             // the camera streams and the mic is put down for it (wake_quiet): the same, with its own flag
 static volatile bool forget;            // the model is to be reset, by the task that feeds it
 static bool running;
 static bool ready;                      // wake_start got to its end: the recording buffer and a model are there
@@ -235,7 +236,7 @@ static void on_audio(const int16_t *pcm, size_t samples, bool speech)
             if (!deaf_until) deaf_until = now_ms() + TAP_MS;
             return;
         }
-        if (enabled && !paused && mww_feed(pcm, samples)) {
+        if (enabled && !paused && !quiet && mww_feed(pcm, samples)) {
             capture_fire(mww_last());                 // stamped into the piece it fell in, with its score
             if (capture_test()) { ESP_LOGI(TAG, "wake word (counted only: a capture in test mode)"); return; }
             ESP_LOGI(TAG, "wake word");
@@ -338,6 +339,7 @@ void wake_trigger(void)
 {
     if (!ready || !audio_ok() || state != IDLE) return;
     if (paused) { ui_toast("Backup in progress", 3); return; }
+    if (quiet) return;                                // no sound comes in while the camera streams
     trigger_asked = true;                             // begun by on_audio, the one owner
 }
 void wake_enable(bool on)
@@ -350,6 +352,11 @@ void wake_enable(bool on)
 // buffers her question's TLS session needs, and a wake then went nowhere (2026-10-10). Five minutes a night.
 void wake_pause(bool on) { paused = on; if (on) forget = true; }
 bool wake_paused(void) { return paused; }
+// While the camera streams the mic's front end is not fed (boards/ai-speaker-mic/camera.c, the stream's side mode):
+// no wake word, no question by hand, no /audio/listen, until false. The person's switch (enabled) is not touched,
+// so a wake word that was off before the stream is off after it.
+void wake_quiet(bool on) { quiet = on; forget = true; }
+bool wake_quieted(void) { return quiet; }
 bool wake_running(void) { return running && audio_ok(); }
 bool wake_busy(void) { return state != IDLE; }
 const char *wake_model_name(void) { return stored_name[0] ? stored_name : MODEL_NAME; }
@@ -404,7 +411,7 @@ bool wake_model_forget(void)
 
 bool wake_record_now(int max_s, bool use_vad, recording_t *out)
 {
-    if (!ready || !audio_ok() || state != IDLE || listen_asked) return false;
+    if (!ready || !audio_ok() || state != IDLE || listen_asked || quiet) return false;   // quiet: no sound is coming in, the wait below would run out
     xSemaphoreTake(done, 0);
     listen_max_s = max_s;
     listen_vad = use_vad;

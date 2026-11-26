@@ -33,6 +33,7 @@ void audio_stop(void);
 bool audio_ok(void);
 void audio_set_sink(audio_sink_fn fn);
 void audio_suspend(bool on);             // sleep: both I2S channels stopped, nothing fed, nothing played; false brings them back
+bool audio_suspended(void);              // ... and whether it is, so one who suspends for a while can leave it as found
 
 bool audio_take_speaker(TickType_t wait);
 // The sound chips read back and put right (board_speaker_check), ONLY while nobody holds the speaker:

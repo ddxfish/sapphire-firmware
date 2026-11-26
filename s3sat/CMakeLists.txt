@@ -5,6 +5,9 @@
 # Build:  see README.md (needs ESP-IDF v5.5).
 cmake_minimum_required(VERSION 3.16)
 set(PROJECT_VER "1.0.0")                  # said in /health as "firmware"
+if(DEFINED DEV_VER)                       # a development build says so: -D DEV_VER=cam1 gives "1.0.0-cam1". Built into its
+    string(APPEND PROJECT_VER "-${DEV_VER}")   # own folder (-B build/<board>-dev) and never packed into dist/: see README.md
+endif()
 set(BOARD "pendant" CACHE STRING "the board: a name under main/boards/")
 if(NOT EXISTS "${CMAKE_CURRENT_LIST_DIR}/main/boards/${BOARD}.c")
     message(FATAL_ERROR "no board named '${BOARD}' under main/boards/")

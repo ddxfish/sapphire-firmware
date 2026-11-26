@@ -57,6 +57,8 @@ static uint8_t *av_px;                 // its face, BOARD_AV_W x BOARD_AV_H RGB5
 static int dirty_x1, dirty_y1, dirty_x2, dirty_y2;   // regions written into av_px but not yet on the panel (a late one, or the lock was busy)
 static lv_image_dsc_t av_dsc;
 static lv_timer_t *av_hide;
+static volatile bool touch_off;         // ui_quiet: the camera streams, the touch chip is not read
+static bool quiet_dark, quiet_was_on;   // ... and the glass was put out for it; what screen_on was before
 static volatile bool healing;           // ui_heal pulses the touch chip's reset: the touch task waits
 static volatile bool labels_due;        // Actions labels arrived while the glass was busy
 static volatile bool av_shown;          // on_tick's last av_shown_now(): what the HTTP tasks read (ui_av_shown)
@@ -1227,7 +1229,7 @@ static void touch_task(void *arg)
         if (healing) continue;
         int x, y, e0, e1, r, h;
         board_i2c_counts(&e0, &r, &h);
-        bool down = !sleeping && board_touch_read(&x, &y);
+        bool down = !sleeping && !touch_off && board_touch_read(&x, &y);
         board_i2c_counts(&e1, &r, &h);
         // A read that FAILED on the busy shared bus is not a lifted finger: one mid-swipe split the swipe into a
         // release and a new press, and the half-swipe snapped the wrong way. Held up to 3 failures (30 ms).
@@ -1954,13 +1956,41 @@ bool ui_status_open(void)
 bool ui_screen_power(bool on)
 {
     if (!ok || !take()) return false;
-    if (on) wake_screen();
+    if (quiet_dark && !screen_on) quiet_was_on = on;       // the camera streams and holds the glass dark: the wish is kept for after it (ui_quiet)
+    else if (on) wake_screen();
     else { screen_on = false; board_backlight(0); picker_close(); }
     lvgl_port_unlock();
     return true;
 }
 
 bool ui_screen_on(void) { return screen_on; }
+
+// The camera stream's side mode (boards/ai-speaker-mic/camera.c). True: the backlight off as her "screen off" does
+// it, and the touch chip left alone (each idle poll is a wait on the bus the camera's sensor is set up over).
+// False: the touch chip read again, and the glass as it was: on, dimmed or out as its own timers had it, or still
+// off if it was off before. Only screen_on is borrowed; her "screen on / off" asked meanwhile is kept and applied here.
+void ui_quiet(bool on)
+{
+    if (!ok) return;
+    touch_off = on;
+    if (on && !quiet_dark && take()) {
+        quiet_was_on = screen_on;
+        screen_on = false;
+        board_backlight(0);
+        picker_close();
+        quiet_dark = true;
+        lvgl_port_unlock();
+    } else if (!on && quiet_dark) {
+        for (int n = 0; n < 6 && !take(); n++) if (n == 5) return;          // the glass did not answer in 3 s: it stays out, a touch lights it
+        quiet_dark = false;
+        if (!screen_on && quiet_was_on) {
+            screen_on = true;
+            board_backlight(asleep ? 0 : dimmed ? settings.dim_percent : settings.brightness);
+            lv_obj_invalidate(lv_screen_active());
+        }
+        lvgl_port_unlock();
+    }
+}
 
 bool ui_relight(void)
 {
