@@ -75,6 +75,8 @@ bool ui_av_shown(void);
 const char *ui_av_refusal(void);       // why the last ui_av_frame returned false                // her tile is up on a lit screen: the sender keeps her idle full, else only a key now and then
 void ui_av_flush(void);                // what was written into her face but not yet shown: to the panel (the painter, at a packet's end)
 void ui_av_show(void);                 // her voice starts: her tile opens
+void ui_av_places(const cJSON *words); // a stream's sender names the seven places ({"middle": "Talk"}), or NULL: none. A tap on her tile then shows the words, and a tap on a shown one is its press (link_tap)
+bool ui_av_home(void);                 // a film is over: the places go, her tile is emptied, the glass returns to the tile the stream opened over
 void ui_av_end(void);                  // a stream ended: her face stays a moment, then goes             // a frame painted in the last 3 s: her face is moving on the glass
 bool ui_screen_power(bool on);
 bool ui_screen_on(void);

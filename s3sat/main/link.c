@@ -204,8 +204,10 @@ static void send_press(const press_t *p)
 {
     esp_http_client_handle_t c = open_client("press", HTTP_METHOD_POST, PRESS_WAIT_MS);
     if (!c) { light_cue("error"); return; }
-    char out[64], body[512] = {0};
-    int len = snprintf(out, sizeof out, "{\"button\": \"%s\", \"how\": \"%s\"}", p->button, p->how);
+    char out[96], body[512] = {0};
+    // a tap on a place a stream named (link_tap) says so: Sapphire gives it to the app that holds the board and never to
+    // the binding of a button that shares the place's name (1.1.0)
+    int len = snprintf(out, sizeof out, "{\"button\": \"%s\", \"how\": \"%s\"%s}", p->button, p->how, p->quiet ? ", \"place\": true" : "");
     esp_http_client_set_header(c, "Content-Type", "application/json");
     bool ok = false, taken = false;
     if (esp_http_client_open(c, len) == ESP_OK && esp_http_client_write(c, out, len) == len
@@ -215,6 +217,7 @@ static void send_press(const press_t *p)
         cJSON *j = cJSON_Parse(body);
         ok = esp_http_client_get_status_code(c) == 200 && j && cJSON_IsTrue(cJSON_GetObjectItem(j, "ok"));
         taken = ok && cJSON_IsTrue(cJSON_GetObjectItem(j, "accepted"));
+        if (ok && p->quiet && cJSON_IsTrue(cJSON_GetObjectItem(j, "gone"))) ui_av_places(NULL);   // no app holds the board any more: its words come down
         const cJSON *e = j ? cJSON_GetObjectItem(j, "error") : NULL;
         if (!ok) ESP_LOGW(TAG, "press door answered %d: %s", esp_http_client_get_status_code(c),
                           cJSON_IsString(e) ? e->valuestring : body);

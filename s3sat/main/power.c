@@ -174,7 +174,7 @@ int power_sleeps(void) { return sleeps; }
 // Nothing that would be cut short: her reply, a question, a picture arriving, a backup landing.
 static bool busy(void)
 {
-    return server_talking() || avatar_voice() || wake_busy() || light_turn_on() || capture_active() || storage_busy() || storage_checking() || ui_picture_on();   // the card's check too: sleep cut it mid-read and a good backup was marked damaged (scouts 2026-11-05)
+    return server_talking() || avatar_voice() || avatar_media() || wake_busy() || light_turn_on() || capture_active() || storage_busy() || storage_checking() || ui_picture_on();   // the card's check too: sleep cut it mid-read and a good backup was marked damaged (scouts 2026-11-05)
 }
 
 // Everything but the chip off, in this order: the glass's lock held before the panel loses power,

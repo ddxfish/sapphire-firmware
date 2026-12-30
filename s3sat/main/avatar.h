@@ -23,6 +23,20 @@
 //   small mallocs stay internal) against ~52 KB free. Either shape may carry "codec": "ima_adpcm"
 //   with "samples" and "block": the audio is then IMA blocks (adpcm.h), decoded into PSRAM on arrival.
 //   Several entries may share a "t": a frame that goes as the few boxes that changed.
+//
+// A film (1.1.0, /health screen.av_media): "kind": "media" is a stream whose sound is NOT her voice.
+// It plays and paints the same way and holds the speaker the same way, but it is not her turn: no
+// "speaking" on the light, a button or the wake word is a question (the film's sound is dropped
+// for it, as her voice would be), and the board does not sleep under it. A media packet whose
+// sound has a line of hers mixed in says "her": true: the light shows her speaking for it.
+// Any packet may name the seven places of the glass (ui.h ui_zones) for its sender:
+//   "places": {"top-left": "+30", "middle": "Talk", ...}      (screen.av_places)
+// A tap on such a stream first shows those words where the places are; a tap on a shown place is
+// told to Sapphire as that place's press (link_tap), for the app that holds the board. A packet
+// without "places" takes them away; only a packet the board TOOK counts either way (one it refused
+// changes nothing), and places nobody has named for 20 s go by themselves (a sender that died).
+// POST /face/packet?clear=1&end=1 is "the film is over": the queue goes, the places go, and the
+// glass returns to the tile the stream opened over.
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
@@ -44,8 +58,10 @@ int avatar_take(uint8_t *body, size_t len, int *queued, bool refuse_voice);
 void avatar_clear(void);               // a stop: what is queued is dropped, the player goes quiet
 bool avatar_live(void);                // a packet in the last 3 s, or one playing
 bool avatar_voice(void);               // her voice is playing from her stream, or a packet of it waits to: her turn
+bool avatar_media(void);               // a film's sound is playing from the stream, or a packet of it waits to: not her turn
 int avatar_scratch_mod16(void);        // the decode buffer's address mod 16: must be 0 (health screen.av_stream.scratch_mod16)
 bool avatar_need_key(void);            // a frame did not paint since the last ask: the next answer says need_key (once)
+void avatar_want_key(void);            // her face on the glass is not what the sender thinks (a film's end emptied her tile): the next answer asks for a key
 typedef struct { int packets, underruns, frames, late, skipped, queued, decode_ms, gap_ms, paint_ms, decode_fail, paint_fail;
-                 int fail_step, fail_w, fail_h, fail_n, hdr_w, hdr_h, err; bool playing, voice; } avatar_stats_t;   // the last decode failure: which step, the frame, what the header said, the decoder's error
+                 int fail_step, fail_w, fail_h, fail_n, hdr_w, hdr_h, err; bool playing, voice, media; } avatar_stats_t;   // the last decode failure: which step, the frame, what the header said, the decoder's error
 void avatar_stats(avatar_stats_t *out);

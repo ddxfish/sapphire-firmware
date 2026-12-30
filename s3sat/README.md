@@ -86,6 +86,19 @@ sentence, her own voice gone from the VAD. Filter 8 saturates core 0. High perfo
 wash at +6% CPU. The card check must stay off the mic's core and paced: unpinned, it inherited
 priority 20 through the storage lock and starved the feed.
 
+A film on the glass (1.1.0, `screen.av_media`, `screen.av_places`): a stream whose packets say
+`"kind": "media"` is not her voice. It plays and paints the same way, but the light says nothing,
+the wake word and the buttons ask a question over it (its sound is dropped for the question), and
+the pendant does not sleep under it. Its sender may name the glass's seven places in a packet's
+head (`"places"`): a tap on the picture shows the words where the places are (four seconds, or
+while nothing plays), and a tap on a shown one is that place's press, told to Sapphire for the app
+that holds the board. While the words are up her frames go through LVGL (only what changed is
+redrawn); otherwise straight to the panel, as before. `POST /face/packet?clear=1&end=1` ends a
+film: the places go, her tile is emptied, and the glass is back on the tile it was on (VOICE when
+her tile was already up as the film began). The places also go when nobody has named them for
+20 s, or when Sapphire answers a tap `gone`: a sender that died never strands its buttons. A
+film's tile is never kept as the home tile. The format is in `avatar.h`.
+
 ## Development builds, and the camera stream (dev, 2026-11-26)
 
 `bash dev.sh ai-speaker-mic cam1` builds into `build/ai-speaker-mic-dev` with the version `1.0.0-cam1`

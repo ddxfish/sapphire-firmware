@@ -226,8 +226,10 @@ static esp_err_t on_health(httpd_req_t *req)
         cJSON_AddNumberToObject(screen, "av_frames", AV_FRAMES_MAX);       // frame entries a packet may carry (several boxes a frame)
         cJSON_AddNumberToObject(screen, "av_v", 2);                        // the packet's shape: a binary frame table (avatar.h)
         cJSON_AddBoolToObject(screen, "av_tells", true);                   // it says when her tile comes up or goes (POST face/shown): nothing is sent while hidden
+        cJSON_AddBoolToObject(screen, "av_media", true);                   // a stream of kind "media" is a film: its sound is not her voice, and ?clear=1&end=1 ends it (1.1.0, avatar.h)
+        cJSON_AddBoolToObject(screen, "av_places", true);                  // a packet's head may name the seven places: a tap shows the words, a tap on one is its press
         { avatar_stats_t a; avatar_stats(&a); cJSON *av = cJSON_AddObjectToObject(screen, "av_stream");
-          cJSON_AddBoolToObject(av, "playing", a.playing); cJSON_AddBoolToObject(av, "voice", a.voice); cJSON_AddBoolToObject(av, "shown", ui_av_shown());
+          cJSON_AddBoolToObject(av, "playing", a.playing); cJSON_AddBoolToObject(av, "voice", a.voice); cJSON_AddBoolToObject(av, "media", a.media); cJSON_AddBoolToObject(av, "shown", ui_av_shown());
           cJSON_AddNumberToObject(av, "packets", a.packets); cJSON_AddNumberToObject(av, "holes", a.underruns);
           cJSON_AddNumberToObject(av, "frames", a.frames); cJSON_AddNumberToObject(av, "late", a.late); cJSON_AddNumberToObject(av, "skipped", a.skipped); cJSON_AddNumberToObject(av, "queued", a.queued);
           cJSON_AddNumberToObject(av, "gap_ms", a.gap_ms); cJSON_AddNumberToObject(av, "decode_ms", a.decode_ms); cJSON_AddNumberToObject(av, "paint_ms", a.paint_ms);
@@ -631,6 +633,11 @@ static void listen_work(listen_job_t *job)
     httpd_req_t *req = job->req;
     int64_t until = esp_timer_get_time() + LISTEN_WAIT_S * 1000000LL;
     bool waited = false;
+    if (avatar_media()) {                                // a film's sound (1.1.0): dropped for the listen, as for the wake word; a packet of it that was on its way too
+        avatar_clear();
+        waited = true;
+        for (int i = 0; i < 20 && avatar_media(); i++) vTaskDelay(pdMS_TO_TICKS(50));
+    }
     while ((server_talking() || avatar_voice()) && esp_timer_get_time() < until) { waited = true; vTaskDelay(pdMS_TO_TICKS(50)); }   // her stream's voice too (a tool's listen after a streamed say recorded her, scouts 2026-11-05)
     if (waited) vTaskDelay(pdMS_TO_TICKS(150));          // her last words leave the DMA and the room
     recording_t rec;
@@ -957,9 +964,12 @@ static esp_err_t on_av_packet(httpd_req_t *req)
     char text[8];
     if (query_value(req, "clear", text, sizeof text)) {
         avatar_clear();
+        bool end = query_value(req, "end", text, sizeof text);          // a film is over (1.1.0): its places go, the glass returns to where it was
+        if (end) ui_av_home();
         cJSON *j = cJSON_CreateObject();
         cJSON_AddBoolToObject(j, "ok", true);
         cJSON_AddBoolToObject(j, "cleared", true);
+        if (end) cJSON_AddBoolToObject(j, "ended", true);
         return say_json(req, 200, j);
     }
     size_t len = req->content_len;

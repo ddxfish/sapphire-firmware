@@ -169,7 +169,7 @@ static bool hash_file(const char *path, char hex[65], bool yielding)
         // Her talk mode (Krem, 2026-11-02): while she speaks or her face moves on the glass the
         // check holds still, file open and hash kept, and goes on after. A pause, not a restart:
         // a 143 MB read-back must still finish on a chatty evening.
-        while (yielding && !step_aside && !check_cancel && (server_talking() || ui_stream_live() || avatar_voice())) vTaskDelay(pdMS_TO_TICKS(250));
+        while (yielding && !step_aside && !check_cancel && (server_talking() || ui_stream_live() || avatar_voice() || avatar_media())) vTaskDelay(pdMS_TO_TICKS(250));
         if (yielding) {
             // The check is nobody's hurry, and it must never crowd the ear: a card read over SPI
             // is polled (half a core while it runs) and the check holds the storage lock, so

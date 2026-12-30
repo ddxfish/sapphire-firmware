@@ -152,7 +152,7 @@ static void begin(bool listen, size_t max_samples)
     // the wake is claimed. Else the moment before the wake word ended is kept,
     // so a fast talker is not cut.
     have = 0;
-    bool over_her = !listen && (server_talking() || avatar_voice() || light_turn_on());   // her stream's voice counts: the wake word over a streamed reply neither stopped her nor went deaf to her (scouts 2026-11-05)
+    bool over_her = !listen && (server_talking() || avatar_voice() || avatar_media() || light_turn_on());   // over a film too (1.1.0): its sound is dropped for the question, as hers is   // her stream's voice counts: the wake word over a streamed reply neither stopped her nor went deaf to her (scouts 2026-11-05)
     deaf_until = over_her ? now_ms() + OVER_HER_MS : 0;
     no_speech_ms = over_her ? NO_SPEECH_OVER_HER_MS : NO_SPEECH_MS;
     speech_ms = 0;

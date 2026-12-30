@@ -96,6 +96,26 @@ static const ui_zone_t ZONES[ZONES_N] = {
     {"middle", ZONE, BAND, BOARD_W - 2 * ZONE, BOARD_H - 2 * BAND},
 };
 
+// --- a film on her tile (1.1.0): its sender names the seven places, a tap shows the words ---
+// An app that holds the board (Sapphire's glass.lend: a film) says what each place does in its
+// packets' heads (avatar.h "places"). Nothing shows until a tap: the film is all there is. The
+// first tap puts the words up where the places are, for LEGEND_S; a tap on a shown place is told
+// to Sapphire as that place's press, and the app does it. While no film sound plays (paused) the
+// words stay. They are LVGL's, over her picture, so her frames go through LVGL while they are up.
+#define PLACE_MAX 15
+#define LEGEND_S 4
+#define PLACES_KEEP_S 20               // places nobody named for this long go: their sender died or was restarted (a paused film names them every few seconds)
+static int64_t places_at_us;           // when a packet last named them (under places_mux)
+static char places[ZONES_N][PLACE_MAX + 1], places_next[ZONES_N][PLACE_MAX + 1];
+static portMUX_TYPE places_mux = portMUX_INITIALIZER_UNLOCKED;
+static volatile bool places_due;       // the sender's words changed: on_tick puts them on the glass
+static bool places_on;                 // some place has a word: taps on her tile are the sender's
+static lv_obj_t *legend, *legend_lbl[ZONES_N];
+static lv_timer_t *legend_timer, *legend_flash;
+static int flashed = -1;
+static int av_from = -1;               // the tile a stream opened her tile over: where a film's end returns to
+static bool covered(void) { return top_shown() || (legend && !lv_obj_is_hidden(legend)); }   // something of LVGL's is over her: a blit would paint through it
+
 static bool stream_taps;
 #define STREAM_LEFT_S 75
 static int64_t stream_left_until_us;
@@ -242,9 +262,80 @@ static void wake_screen(void)
 static bool stream_hidden;
 static int64_t stream_hide_until_us;
 
+static void legend_hide(void)
+{
+    if (legend_timer) { lv_timer_delete(legend_timer); legend_timer = NULL; }
+    if (legend && !lv_obj_is_hidden(legend)) { lv_obj_set_hidden(legend, true); lv_obj_invalidate(av_img); }
+}
+
+static void on_legend_end(lv_timer_t *t)
+{
+    if (!avatar_media()) return;                 // nothing plays (paused, or her answer is awaited): the words stay, and this asks again
+    legend_hide();
+}
+
+static void on_flash_end(lv_timer_t *t)
+{
+    if (flashed >= 0) lv_obj_set_style_bg_color(legend_lbl[flashed], lv_color_black(), 0);
+    flashed = -1;
+    lv_timer_delete(legend_flash);
+    legend_flash = NULL;
+}
+
+static void legend_tap(void)
+{
+    if (legend_timer) lv_timer_reset(legend_timer);
+    else legend_timer = lv_timer_create(on_legend_end, LEGEND_S * 1000, NULL);
+    if (lv_obj_is_hidden(legend)) { lv_obj_set_hidden(legend, false); return; }   // the first tap only shows what the places do
+    lv_point_t p;
+    lv_indev_get_point(lv_indev_active(), &p);
+    for (int i = 0; i < ZONES_N; i++) {
+        if (p.x < ZONES[i].x || p.x >= ZONES[i].x + ZONES[i].w || p.y < ZONES[i].y || p.y >= ZONES[i].y + ZONES[i].h) continue;
+        if (!places[i][0]) break;                // a place the sender left without a word does nothing
+        link_tap(ZONES[i].name);
+        if (flashed >= 0) lv_obj_set_style_bg_color(legend_lbl[flashed], lv_color_black(), 0);
+        flashed = i;                             // the finger is answered here, at once: Sapphire's doing of it is a moment away
+        lv_obj_set_style_bg_color(legend_lbl[i], lv_palette_main(LV_PALETTE_BLUE), 0);
+        if (legend_flash) lv_timer_reset(legend_flash);
+        else legend_flash = lv_timer_create(on_flash_end, 300, NULL);
+        break;
+    }
+}
+
+static void places_apply(void)               // on_tick: the words the last packet's head named, onto the glass
+{
+    portENTER_CRITICAL(&places_mux);
+    memcpy(places, places_next, sizeof places);
+    places_due = false;
+    portEXIT_CRITICAL(&places_mux);
+    places_on = false;
+    for (int i = 0; i < ZONES_N; i++) {
+        lv_label_set_text(legend_lbl[i], places[i]);
+        lv_obj_set_hidden(legend_lbl[i], !places[i][0]);
+        if (places[i][0]) places_on = true;
+    }
+    if (!places_on) legend_hide();
+}
+
+void ui_av_places(const cJSON *words)
+{
+    char next[ZONES_N][PLACE_MAX + 1] = {0};
+    for (int i = 0; i < ZONES_N && cJSON_IsObject(words); i++) {
+        const cJSON *w = cJSON_GetObjectItem(words, ZONES[i].name);
+        if (cJSON_IsString(w)) strlcpy(next[i], w->valuestring, sizeof next[i]);
+    }
+    bool any = false;
+    for (int i = 0; i < ZONES_N; i++) any = any || next[i][0];
+    portENTER_CRITICAL(&places_mux);
+    if (any) places_at_us = esp_timer_get_time();
+    if (memcmp(next, places_next, sizeof next)) { memcpy(places_next, next, sizeof next); places_due = true; }
+    portEXIT_CRITICAL(&places_mux);
+}
+
 // A tap on a still picture ends it; on a stream it hides the stream while she talks.
 static void on_picture_tap(lv_event_t *e)
 {
+    if (places_on && lv_event_get_target(e) == av_img) { legend_tap(); return; }   // a film: the places are its sender's
     if (stream_taps && images[UI_PICTURE].px && !images[UI_PICTURE].filling) {   // a game owns the taps: the place by name
         lv_point_t p;
         lv_indev_get_point(lv_indev_active(), &p);
@@ -462,6 +553,13 @@ static void on_tick(lv_timer_t *t)
         lv_obj_set_style_bg_color(glow, lv_color_make(r, g, b), 0);
         lv_obj_set_style_border_color(face, lv_color_make(r, g, b), 0);
     }
+    if (places_on) {                                   // a film's places with no sender left to name them: down, and her tile's own taps are back
+        portENTER_CRITICAL(&places_mux);
+        int64_t named = places_at_us;
+        portEXIT_CRITICAL(&places_mux);
+        if (esp_timer_get_time() - named > PLACES_KEEP_S * 1000000LL) ui_av_places(NULL);
+    }
+    if (places_due) places_apply();
     if (strcmp(cue, last_cue)) {
         strlcpy(last_cue, cue, sizeof last_cue);
         lv_label_set_text(state_lbl, busy ? cue : "");
@@ -490,7 +588,8 @@ static void on_tick(lv_timer_t *t)
     static int last_app = -1;
     static int64_t app_since;
     int app_now = ui_app();
-    if (app_now != last_app) { last_app = app_now; app_since = esp_timer_get_time(); }
+    if (app_now != APP_AVATAR) av_from = -1;              // her tile was left by hand: a film that ends later has no older tile to go back to (it went to a stale one, scouts 2026-12-30)
+    if (app_now != last_app || places_on) { last_app = app_now; app_since = esp_timer_get_time(); }   // a film on her tile is not "where the glass was left": never kept as home
     else if (app_now != settings.home_app && esp_timer_get_time() - app_since > 30000000) { settings.home_app = app_now; settings_save_soon(); }
     // Outside awake hours an idle screen goes dark, not dim (its day: the Devices page's Power tab)
     bool night = !light_in_hours();
@@ -1072,6 +1171,21 @@ static void build(void)
     lv_obj_set_hidden(av_img, true);
     // (the listen bar under her face went in 1.0.0: her box is the whole glass now, so a bar would be a hole in
     // every blit. The light says listening: the ring on the speaker, the status LED on the pendant)
+    legend = plain(av);                            // a film's seven places, by name (1.1.0): shown by a tap, the taps are her picture's
+    lv_obj_set_size(legend, BOARD_W, BOARD_H);
+    lv_obj_center(legend);
+    lv_obj_set_clickable(legend, false);
+    for (int i = 0; i < ZONES_N; i++) {
+        lv_obj_t *l = legend_lbl[i] = small_label(legend, &lv_font_montserrat_16, lv_color_white());
+        lv_obj_set_style_bg_color(l, lv_color_black(), 0);
+        lv_obj_set_style_bg_opa(l, LV_OPA_70, 0);
+        lv_obj_set_style_radius(l, 8, 0);
+        lv_obj_set_style_pad_hor(l, 8, 0);
+        lv_obj_set_style_pad_ver(l, 6, 0);
+        lv_obj_align(l, LV_ALIGN_CENTER, ZONES[i].x + ZONES[i].w / 2 - BOARD_W / 2, ZONES[i].y + ZONES[i].h / 2 - BOARD_H / 2);
+        lv_obj_set_hidden(l, true);
+    }
+    lv_obj_set_hidden(legend, true);
     face = lv_image_create(av);                    // the picture door's stream (a game's table), the same place
     lv_obj_set_size(face, FACE, FACE);
     lv_obj_center(face);
@@ -1851,7 +1965,7 @@ static void ear_paint(void)                 // what is in av_px under the bar is
 static void ear_show(void)                  // the bar's rect to the panel, under the LVGL lock (on_tick holds it)
 {
     if (lv_obj_is_hidden(av_img)) { lv_obj_set_hidden(av_img, false); lv_obj_invalidate(av_img); return; }
-    if (on_avatar_tile() && lv_obj_is_hidden(face) && !top_shown()) {
+    if (on_avatar_tile() && lv_obj_is_hidden(face) && !covered()) {
         lv_obj_update_layout(av_img);
         lv_area_t a;
         lv_obj_get_coords(av_img, &a);
@@ -1889,12 +2003,17 @@ bool ui_av_frame(const uint8_t *rgb, int x, int y, int w, int h, bool key, bool 
     dirty_x1 = dirty_y1 = dirty_x2 = dirty_y2 = 0;
     if (av_hide) { lv_timer_delete(av_hide); av_hide = NULL; }
     if (lv_obj_is_hidden(av_img)) { lv_obj_set_hidden(av_img, false); lv_obj_invalidate(av_img); }
-    else if (on_avatar_tile() && lv_obj_is_hidden(face) && !top_shown()) {   // straight to the panel only with nothing over her
+    else if (on_avatar_tile() && lv_obj_is_hidden(face) && !covered()) {   // straight to the panel only with nothing over her
         lv_obj_update_layout(av_img);
         lv_area_t a;
         lv_obj_get_coords(av_img, &a);
         blit_rect(av_px, BOARD_AV_W, x, y, x + w, y + h, a.x1, a.y1);
-    } else lv_obj_invalidate(av_img);                    // a toast, a dial, a picture or a game over her: LVGL draws her under them
+    } else {                                             // a toast, a dial, a picture, a game or a film's places over her: LVGL draws her under them,
+        lv_area_t a;                                     // and only what changed (the whole of her a frame was too slow under a film's places)
+        lv_obj_get_coords(av_img, &a);
+        lv_area_t d = {a.x1 + x, a.y1 + y, a.x1 + x + w - 1, a.y1 + y + h - 1};
+        lv_obj_invalidate_area(av_img, &d);
+    }
     if (voice && screen_on) wake_screen();               // her idle lets the screen dim and sleep as set
     lvgl_port_unlock();
     return true;
@@ -1906,7 +2025,7 @@ void ui_av_flush(void)
     if (!ok || dirty_x2 <= dirty_x1 || !lvgl_port_lock(100)) return;
     int x = dirty_x1, y = dirty_y1, w = dirty_x2 - dirty_x1, h = dirty_y2 - dirty_y1;
     dirty_x1 = dirty_y1 = dirty_x2 = dirty_y2 = 0;
-    if (on_avatar_tile() && lv_obj_is_hidden(face) && !top_shown() && !lv_obj_is_hidden(av_img)) {
+    if (on_avatar_tile() && lv_obj_is_hidden(face) && !covered() && !lv_obj_is_hidden(av_img)) {
         lv_obj_update_layout(av_img);
         lv_area_t a;
         lv_obj_get_coords(av_img, &a);
@@ -1919,8 +2038,31 @@ void ui_av_show(void)
 {
     if (!ok || !lvgl_port_lock(200)) return;
     if (av_hide) { lv_timer_delete(av_hide); av_hide = NULL; }
-    if (ui_app() != APP_AVATAR) lv_tileview_set_tile_by_index(tv, APP_AVATAR, 0, LV_ANIM_ON);   // her stream opens her tile
+    if (ui_app() != APP_AVATAR) {
+        av_from = ui_app();                               // where the glass was: a film's end goes back there (ui_av_home)
+        lv_tileview_set_tile_by_index(tv, APP_AVATAR, 0, LV_ANIM_ON);   // her stream opens her tile
+    }
     lvgl_port_unlock();
+}
+
+// A film is over (POST /face/packet?clear=1&end=1): its places go, its last picture goes (her tile is
+// empty until a frame of hers lands, as after a boot), and the glass is back on the tile it opened over,
+// or on VOICE when her tile was already up as the film began.
+bool ui_av_home(void)
+{
+    ui_av_places(NULL);
+    if (!ok || !take()) return false;
+    places_apply();
+    if (av_px) memset(av_px, 0, (size_t)BOARD_AV_W * BOARD_AV_H * 2);   // (dirty_* is the painter's alone: the next frame shows the whole of her anyway, av_img being hidden)
+    avatar_want_key();                                   // her face is not on the glass any more: her sender's next frame is whole
+    ear_on = false;
+    lv_obj_set_hidden(av_img, true);
+    // back where the glass was when the stream opened her tile; a film that began with her tile already up (the
+    // last film's, or a board left there) goes home to VOICE: her tile is empty now, and nothing says a face will come
+    if (ui_app() == APP_AVATAR) lv_tileview_set_tile_by_index(tv, av_from >= 0 && av_from != APP_AVATAR ? av_from : APP_VOICE, 0, LV_ANIM_ON);
+    av_from = -1;
+    lvgl_port_unlock();
+    return true;
 }
 
 

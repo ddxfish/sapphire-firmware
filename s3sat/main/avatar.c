@@ -35,6 +35,7 @@ typedef struct {
     const int16_t *pcm;                // into buf
     size_t samples;
     int sr, nframes, ms;               // ms: the packet's span, the clock when there is no audio
+    bool media, her;                   // media: its sound is a film's, not her voice; her: a line of hers is mixed into it
     av_frame_t frames[AV_FRAMES_MAX];  // into buf
     unsigned gen;                      // a clear bumps gen: a packet taken before is dropped unplayed
     _Atomic int holds;                 // the feeder and the painter: the last to finish frees it
@@ -52,7 +53,13 @@ static volatile int clock_ms;          // the air's moment in the packet being f
 static _Atomic unsigned gen;
 static volatile int64_t last_packet_us, last_paint_us;
 static volatile bool playing, voice;   // voice: the speaker is held for her stream
+static volatile bool media;            // ... or for a film's sound (kind "media"): held the same way, and not her turn
+static bool her_cue;                   // a film's packet with a line of hers in it is playing: the light says speaking
 static _Atomic int voice_waiting;      // packets with her voice queued, not yet in the feeder's hand: her turn, before the speaker is hers
+static _Atomic int media_waiting;      // the same count for a film's packets: a question asked now is asked over a film
+#define HERS(p) ((p)->samples && !(p)->media)
+#define FILM(p) ((p)->samples && (p)->media)
+static void waiting(const av_packet_t *p, int by) { if (HERS(p)) atomic_fetch_add(&voice_waiting, by); else if (FILM(p)) atomic_fetch_add(&media_waiting, by); }
 static int64_t idle_end_us;            // her idle's running deadline: each packet starts where the last was due to end, so the tick's overshoot never piles up
 static avatar_stats_t st;
 static bool started;                   // avatar_start made the queues and the tasks
@@ -95,6 +102,10 @@ int avatar_take(uint8_t *body, size_t len, int *queued, bool refuse_voice)
     bool known = !cJSON_IsString(codec) || ima || !strcmp(codec->valuestring, "pcm");
     p->sr = number(head, "sr");
     p->ms = number(head, "ms");
+    const cJSON *kind = cJSON_GetObjectItem(head, "kind");
+    p->media = cJSON_IsString(kind) && !strcmp(kind->valuestring, "media");
+    p->her = p->media && cJSON_IsTrue(cJSON_GetObjectItem(head, "her"));
+    cJSON *places = cJSON_DetachItemFromObject(head, "places");          // the sender's words for the seven places: put up only when this packet is taken (below)
     size_t at = 4 + hl;
     int code = 0;
     if (v == 2) {                                                       // the frame table follows the head
@@ -179,11 +190,13 @@ int avatar_take(uint8_t *body, size_t len, int *queued, bool refuse_voice)
     if (!code && p->samples && refuse_voice) code = 204;               // stopped, or a question is being heard: her voice is not played over it (the sentence door does the same, server.c)
     if (!code && !p->samples && p->ms <= 0) code = 400;                // no audio: the packet states its span
     if (!code && p->ms > 10000) code = 400;                            // a span past ten seconds would pin the feeder (a packet is about one)
-    if (code) { free(p->decoded); free(p); return code; }           // the caller still owns `body`
+    if (code) { cJSON_Delete(places); free(p->decoded); free(p); return code; }           // the caller still owns `body`
     atomic_store(&p->holds, 2);                              // the feeder and the painter
-    if (p->samples) atomic_fetch_add(&voice_waiting, 1);                                  // counted before it can be taken off the queue
+    waiting(p, 1);                                                                        // counted before it can be taken off the queue
     av_packet_t *pp = p;
-    if (xQueueSend(queue, &pp, 0) != pdTRUE) { if (p->samples) atomic_fetch_sub(&voice_waiting, 1); free(p->decoded); free(p); return 429; }
+    if (xQueueSend(queue, &pp, 0) != pdTRUE) { waiting(p, -1); cJSON_Delete(places); free(p->decoded); free(p); return 429; }
+    ui_av_places(places);                                    // taken: its sender's places stand, or (none named) are taken away. A packet refused changes nothing
+    cJSON_Delete(places);
     last_packet_us = esp_timer_get_time();
     st.packets++;
     if (queued) *queued = (int)uxQueueMessagesWaiting(queue);
@@ -194,13 +207,15 @@ void avatar_clear(void)
 {
     atomic_fetch_add(&gen, 1);
     av_packet_t *p;
-    while (queue && xQueueReceive(queue, &p, 0) == pdTRUE) { if (p->samples) atomic_fetch_sub(&voice_waiting, 1); packet_free(p); }
+    while (queue && xQueueReceive(queue, &p, 0) == pdTRUE) { waiting(p, -1); packet_free(p); }
 }
 
 bool avatar_live(void) { return playing || (last_packet_us && esp_timer_get_time() - last_packet_us < 3000000); }
 bool avatar_voice(void) { return voice || atomic_load(&voice_waiting) > 0; }   // playing, or queued to: her turn either way (a press over a packet still in the queue was read as "listen", scouts 2026-11-05)
 int avatar_scratch_mod16(void) { return (int)((uintptr_t)scratch & 15); }
+bool avatar_media(void) { return media || atomic_load(&media_waiting) > 0; }
 bool avatar_need_key(void) { return atomic_exchange(&need_key, false); }
+void avatar_want_key(void) { atomic_store(&need_key, true); }
 
 void avatar_stats(avatar_stats_t *out)
 {
@@ -208,6 +223,7 @@ void avatar_stats(avatar_stats_t *out)
     out->queued = queue ? (int)uxQueueMessagesWaiting(queue) : 0;
     out->playing = playing;
     out->voice = voice;
+    out->media = media;
 }
 
 static bool decode_region(const av_frame_t *f)
@@ -232,7 +248,7 @@ static bool decode_region(const av_frame_t *f)
     return ok;
 }
 
-static void paint(const av_frame_t *f, bool with_voice, bool show, bool moment);
+static void paint(const av_frame_t *f, bool with_voice, bool show, bool moment, unsigned of);
 
 static void packet_done(av_packet_t *pkt)   // the audio fed and the painter past its last frame: the buffer goes
 {
@@ -256,14 +272,15 @@ static void painter_task(void *arg)
         bool moment = j.pkt != last_pkt || f->t_ms != last_t;
         last_pkt = j.pkt;
         last_t = f->t_ms;
-        paint(f, j.pkt->samples > 0, !late, moment);
+        paint(f, j.pkt->samples > 0, !late, moment, j.pkt->gen);
     }
 }
 
-static void paint(const av_frame_t *f, bool with_voice, bool show, bool moment)
+static void paint(const av_frame_t *f, bool with_voice, bool show, bool moment, unsigned of)
 {
     int64_t t0 = esp_timer_get_time();
     if (!decode_region(f)) atomic_store(&need_key, true);       // her face here is not the one sent: the sender's next frame is a key
+    else if (of != atomic_load(&gen)) return;                   // cleared while it decoded (a stop, a film's end): never painted after it (a film's frame landed on her emptied tile, scouts 2026-12-30)
     else if (!ui_av_frame(scratch, f->x, f->y, f->w, f->h, f->key, with_voice, show)) {
         atomic_store(&need_key, true);
         if (st.paint_fail++ % 25 == 0) ESP_LOGW(TAG, "a frame decoded but was not painted: %dx%d at %d,%d (%s)", f->w, f->h, f->x, f->y, ui_av_refusal());
@@ -318,7 +335,7 @@ static void play_packet(av_packet_t *p)
         int64_t t0 = idle_end_us && now - idle_end_us < 200000 ? idle_end_us : now;
         idle_end_us = t0 + (int64_t)p->ms * 1000;
         for (;;) {
-            if (p->gen != atomic_load(&gen) || atomic_load(&voice_waiting) > 0) { next = p->nframes; break; }   // yields: her idle's rest is stale under the voice packet's key (it flooded the painter, scout)
+            if (p->gen != atomic_load(&gen) || atomic_load(&voice_waiting) > 0 || atomic_load(&media_waiting) > 0) { next = p->nframes; break; }   // yields: her idle's rest is stale under the voice packet's key (it flooded the painter, scout)
             now = esp_timer_get_time();
             clock_ms = (int)((now - t0) / 1000);
             next = hand_due(p, next, clock_ms);
@@ -336,8 +353,9 @@ static void play_packet(av_packet_t *p)
 static void voice_end(void)
 {
     audio_play_end();
-    voice = false;
-    light_speech_done();
+    bool cue = voice || her_cue;                             // a film says nothing on the light, unless a line of hers was in it
+    voice = media = her_cue = false;
+    if (cue) light_speech_done();
     audio_give_speaker();
 }
 
@@ -347,9 +365,10 @@ static void av_task(void *arg)
     int64_t waited_us = 0;                                   // how long the last packet was waited for
     for (;;) {
         if (xQueueReceive(queue, &p, portMAX_DELAY) != pdTRUE) continue;
-        if (p->samples) atomic_fetch_sub(&voice_waiting, 1);
+        // (counted as waiting until the flags below say it: the gather, the speaker and the tile take up to seconds, and for
+        // all of them a button or the wake word must still read "her voice" or "a film", scouts 2026-12-30)
         bool fresh = p->gen == atomic_load(&gen);
-        if (fresh && p->samples && !voice) {
+        if (fresh && p->samples && !voice && !media) {
             // Her voice starts, after nothing or after her idle: let av_buffer packets gather (the
             // server renders unevenly), take the speaker, open her tile. A stop that lands during
             // either wait is honoured: the packet is dropped unstarted (her tile opened and the ring
@@ -360,30 +379,40 @@ static void av_task(void *arg)
             if (fresh && !audio_take_speaker(pdMS_TO_TICKS(3000))) { ESP_LOGW(TAG, "the speaker is held: a packet dropped"); fresh = false; }
             else if (fresh && p->gen != atomic_load(&gen)) { audio_give_speaker(); fresh = false; }
             if (fresh) {
-                voice = true;
+                if (p->media) media = true;                  // a film: the speaker is its, the light says nothing
+                else voice = true;                           // BEFORE the tile opens (up to 200 ms on the glass's lock): a press in between is "stop her"
                 ui_av_show();
-                light_cue("speaking");                       // the halo and the ring: her voice is on, from her stream
-                ESP_LOGI(TAG, "her voice starts: %d packet(s) in hand", (int)uxQueueMessagesWaiting(queue) + 1);
+                if (voice) light_cue("speaking");            // the halo and the ring: her voice is on, from her stream
+                ESP_LOGI(TAG, "%s starts: %d packet(s) in hand", p->media ? "a film's sound" : "her voice", (int)uxQueueMessagesWaiting(queue) + 1);
             }
-        } else if (fresh && !p->samples && voice) {
+        } else if (fresh && !p->samples && (voice || media)) {
             voice_end();                                     // her voice ended and her idle follows: the speaker goes back
-        } else if (voice && p->samples && waited_us > 50000) st.underruns++;   // her voice had a hole: this packet came late
-        if (!playing) { playing = true; last_paint_us = 0; ESP_LOGI(TAG, "her stream starts with %s", p->samples ? "her voice" : "her idle"); }
+        } else if ((voice || media) && p->samples && waited_us > 50000) st.underruns++;   // the sound had a hole: this packet came late
+        if (fresh && p->samples && (voice || media)) {       // the speaker is the stream's: whose sound this packet is
+            if (p->media && voice) { media = true; voice = false; light_speech_done(); }   // the new flag first: never a moment with neither
+            else if (!p->media && media) { voice = true; media = false; her_cue = false; light_cue("speaking"); }
+            if (media && p->her != her_cue) {                // a line of hers laid over the film begins, or is over
+                her_cue = p->her;
+                if (her_cue) light_cue("speaking"); else light_speech_done();
+            }
+        }
+        waiting(p, -1);
+        if (!playing) { playing = true; last_paint_us = 0; ESP_LOGI(TAG, "her stream starts with %s", p->media ? "a film" : p->samples ? "her voice" : "her idle"); }
         if (fresh) play_packet(p);
         else hand(p, -1);                                    // cleared or not started: the painter still owns a hold
         bool stale = p->gen != atomic_load(&gen);            // read BEFORE the packet may be freed (it was read after packet_done: a use after free, scouts 2026-11-05)
         packet_done(p);                                      // the feeder's hold
-        if (voice && stale) voice_end();                     // stopped mid-voice: the speaker goes back NOW, not after the 1.5 s wait, so the next press listens
+        if ((voice || media) && stale) voice_end();          // stopped mid-voice: the speaker goes back NOW, not after the 1.5 s wait, so the next press listens
         int64_t w0 = esp_timer_get_time();
         unsigned g = atomic_load(&gen);
         av_packet_t *peek;
         bool more = false;
         while (!more && esp_timer_get_time() - w0 < 1500000) {   // 1.5 s for the next packet, in slices: a stop in the wait gives the speaker back now, not at the end of it
             more = xQueuePeek(queue, &peek, pdMS_TO_TICKS(100)) == pdTRUE;
-            if (voice && atomic_load(&gen) != g) voice_end();
+            if ((voice || media) && atomic_load(&gen) != g) voice_end();
         }
         if (more) { waited_us = esp_timer_get_time() - w0; continue; }
-        if (voice) voice_end();                              // the stream is over: nothing more for 1.5 s
+        if (voice || media) voice_end();                     // the stream is over: nothing more for 1.5 s
         playing = false;
         ui_av_end();
         ESP_LOGI(TAG, "her stream ends: %d packets, %d frames, %d late, %d holes", st.packets, st.frames, st.late, st.underruns);
